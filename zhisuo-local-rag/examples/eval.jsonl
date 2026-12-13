@@ -1,0 +1,8 @@
+{"question": "什么是 RAG？它为什么能减少幻觉？", "expected_sources": ["rag.md"], "expected_keywords": ["检索增强生成", "幻觉"]}
+{"question": "BM25 和 TF-IDF 有什么区别？", "expected_sources": ["retrieval.md"], "expected_keywords": ["BM25", "TF-IDF"]}
+{"question": "文档分块为什么要保留重叠？", "expected_sources": ["rag.md"], "expected_keywords": ["分块", "重叠"]}
+{"question": "怎样用间隔重复提高记忆？", "expected_sources": ["study.md"], "expected_keywords": ["间隔重复", "遗忘"]}
+{"question": "个人财务里为什么要留应急基金？", "expected_sources": ["finance.md"], "expected_keywords": ["应急基金", "三到六个月"]}
+{"question": "如何评估 RAG 系统的检索质量？", "expected_sources": ["rag.md"], "expected_keywords": ["Recall@k", "MRR"]}
+{"question": "主动回忆为什么比反复阅读有效？", "expected_sources": ["study.md"], "expected_keywords": ["主动回忆"]}
+{"question": "为什么应该优先偿还信用卡等高息债务？", "expected_sources": ["finance.md"], "expected_keywords": ["高息"]}
