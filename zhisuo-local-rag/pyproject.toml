@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zhisuo"
+version = "0.1.0"
+description = "本地优先、带引用的中文知识库问答引擎（零第三方依赖）"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = ["rag", "knowledge-base", "bm25", "tf-idf", "chinese", "local-first"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.scripts]
+zhisuo = "zhisuo.cli:main"
+
+[tool.setuptools]
+packages = ["zhisuo"]

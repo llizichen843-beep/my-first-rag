@@ -1,0 +1,155 @@
+"""Heading-aware document chunking with source line provenance."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass
+
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+_SENTENCE_RE = re.compile(r"(?<=[。！？!?；;])\s*")
+
+
+@dataclass(frozen=True)
+class Chunk:
+    id: str
+    source: str
+    title: str
+    heading: str
+    text: str
+    start_line: int
+    end_line: int
+    ordinal: int = 0
+
+    def citation(self) -> str:
+        location = f"{self.source}:{self.start_line}-{self.end_line}"
+        return f"{location} · {self.heading}" if self.heading else location
+
+
+@dataclass
+class _Unit:
+    heading: str
+    text: str
+    start_line: int
+    end_line: int
+
+
+def _units(text: str) -> tuple[str, list[_Unit]]:
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    title = ""
+    heading_stack: list[tuple[int, str]] = []
+    units: list[_Unit] = []
+    buf: list[str] = []
+    buf_start = 1
+
+    def current_heading() -> str:
+        return " / ".join(name for _, name in heading_stack)
+
+    def flush(end_line: int) -> None:
+        nonlocal buf
+        body = "\n".join(buf).strip()
+        if body:
+            units.append(_Unit(current_heading(), body, buf_start, max(buf_start, end_line)))
+        buf = []
+
+    for index, line in enumerate(lines, start=1):
+        heading = _HEADING_RE.match(line.strip())
+        if heading:
+            flush(index - 1)
+            level = len(heading.group(1))
+            name = heading.group(2).strip()
+            if level == 1 and not title:
+                title = name
+            heading_stack = [(lv, n) for lv, n in heading_stack if lv < level]
+            heading_stack.append((level, name))
+            buf_start = index + 1
+            continue
+        if not line.strip():
+            flush(index - 1)
+            buf_start = index + 1
+            continue
+        if not buf:
+            buf_start = index
+        buf.append(line.rstrip())
+    flush(len(lines))
+    return title, units
+
+
+def _split_long(unit: _Unit, max_chars: int, overlap_chars: int) -> list[_Unit]:
+    if len(unit.text) <= max_chars:
+        return [unit]
+    pieces: list[str] = []
+    current = ""
+    for sentence in _SENTENCE_RE.split(unit.text):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        if current and len(current) + len(sentence) + 1 > max_chars:
+            pieces.append(current)
+            tail = current[-overlap_chars:] if overlap_chars else ""
+            current = f"{tail}{sentence}" if tail else sentence
+        else:
+            current = f"{current} {sentence}".strip()
+        while len(current) > max_chars:  # a single very long sentence
+            pieces.append(current[:max_chars])
+            current = current[max_chars - overlap_chars :] if overlap_chars else current[max_chars:]
+    if current.strip():
+        pieces.append(current.strip())
+    # Exact line provenance is retained at unit level; sub-pieces share it.
+    return [_Unit(unit.heading, piece, unit.start_line, unit.end_line) for piece in pieces]
+
+
+def chunk_document(
+    source: str,
+    text: str,
+    *,
+    fallback_title: str = "",
+    max_chars: int = 900,
+    overlap_chars: int = 120,
+) -> tuple[str, list[Chunk]]:
+    if max_chars < 100:
+        raise ValueError("max_chars must be at least 100")
+    title, raw_units = _units(text)
+    title = title or fallback_title or source
+    units: list[_Unit] = []
+    for unit in raw_units:
+        units.extend(_split_long(unit, max_chars, overlap_chars))
+
+    packed: list[_Unit] = []
+    current: _Unit | None = None
+    for unit in units:
+        if current is None:
+            current = _Unit(unit.heading, unit.text, unit.start_line, unit.end_line)
+            continue
+        same_heading = unit.heading == current.heading
+        if same_heading and len(current.text) + len(unit.text) + 2 <= max_chars:
+            current.text = f"{current.text}\n\n{unit.text}"
+            current.end_line = unit.end_line
+        else:
+            packed.append(current)
+            overlap = ""
+            if overlap_chars and same_heading:
+                overlap = current.text[-overlap_chars:].strip()
+            body = f"{overlap}\n\n{unit.text}" if overlap else unit.text
+            current = _Unit(unit.heading, body, unit.start_line, unit.end_line)
+    if current is not None:
+        packed.append(current)
+
+    chunks: list[Chunk] = []
+    for ordinal, unit in enumerate(packed):
+        digest = hashlib.sha256(
+            f"{source}\0{unit.start_line}\0{unit.end_line}\0{unit.text}".encode("utf-8")
+        ).hexdigest()[:20]
+        chunks.append(
+            Chunk(
+                id=digest,
+                source=source,
+                title=title,
+                heading=unit.heading,
+                text=unit.text,
+                start_line=unit.start_line,
+                end_line=unit.end_line,
+                ordinal=ordinal,
+            )
+        )
+    return title, chunks

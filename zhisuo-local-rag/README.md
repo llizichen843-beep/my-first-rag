@@ -1,0 +1,130 @@
+# 知索 Zhisuo
+
+**本地优先、带引用的中文知识库问答引擎。零第三方依赖，资料不出你的电脑。**
+
+把笔记、文档、代码放进一个文件夹，知索就能回答关于它们的问题——每条结论都标注来源文件与行号；证据不足时，它会明确说不知道，而不是编造。
+
+> 为什么做这个？大多数 RAG 教程要么依赖付费 API 和向量数据库，要么只是一个不能真正使用的演示。知索证明：只用 Python 标准库，也能做出一个可评估、可解释、能长期使用的个人知识库。
+
+## 快速开始
+
+不需要安装任何依赖（Python ≥ 3.10）：
+
+```bash
+git clone https://github.com/llizichen843-beep/my-first-rag.git
+cd my-first-rag/zhisuo-local-rag
+
+# 一条命令看演示：索引内置示例并回答一个问题
+python -m zhisuo demo
+
+# 打开 Web 界面（默认 http://127.0.0.1:8765）
+python -m zhisuo serve --root examples/knowledge
+```
+
+索引你自己的资料：
+
+```bash
+python -m zhisuo index ~/Documents/notes        # 增量索引，重复运行只处理变化的文件
+python -m zhisuo ask "我上次定的旅行预算是多少？"
+python -m zhisuo search "预算" --top-k 3
+python -m zhisuo stats
+```
+
+也可以安装为命令：`pip install -e .`，之后直接用 `zhisuo ask "..."`。
+
+## 它是怎么工作的
+
+```mermaid
+flowchart LR
+    A[文档目录<br/>md/txt/html/csv/json/代码] --> B[增量索引<br/>哈希去重 · SQLite]
+    B --> C[标题感知分块<br/>保留文件与行号]
+    C --> D1[BM25<br/>精确词面匹配]
+    C --> D2[TF-IDF 余弦<br/>主题相似度]
+    D1 --> E[倒数排名融合 RRF]
+    D2 --> E
+    E --> F[MMR 去重]
+    F --> G{证据足够?}
+    G -- 是 --> H[抽取式回答<br/>逐句带引用]
+    G -- 否 --> I[明确拒答]
+```
+
+关键设计：
+
+- **中文分词无需词典**：汉字单字 + 双字词组，兼顾召回与短语匹配；英文按词切分。
+- **混合检索**：BM25 抓专有名词与编号，TF-IDF 抓主题相似度，RRF 融合两路排名，MMR 避免结果全是近重复片段。
+- **引用优先**：默认抽取式回答，每句话都来自原文并标注 `[编号]`，引用可追溯到文件与行号，因此不会凭空编造。
+- **会拒答**：按查询词覆盖率评估证据强度，太弱就明确说没有足够证据，并给出置信度等级。
+- **增量索引**：文件哈希比对，未变化跳过、已删除移除；整个知识库就是一个 SQLite 文件。
+- **兼容旧编码与网页**：自动处理 UTF-8 与 GB18030，HTML 会剥离脚本与样式只留正文。
+- **可评估**：内置评估命令，输出 Recall@k、MRR 与关键词命中率，改动效果可量化。
+
+## 评估检索质量
+
+```bash
+python -m zhisuo index examples/knowledge
+python -m zhisuo eval examples/eval.jsonl
+```
+
+评估集是 JSONL，每行一个问题：
+
+```json
+{"question": "什么是 RAG？", "expected_sources": ["rag.md"], "expected_keywords": ["检索增强生成"]}
+```
+
+## 可选：接入大模型改写
+
+默认回答是抽取式的，准确但偏“摘抄”。如果你有 OpenAI 兼容接口的密钥，可以让模型基于同一批证据组织语言（引用要求不变，失败自动回退抽取式）：
+
+```bash
+export ZHISUO_LLM_API_KEY="..."
+export ZHISUO_LLM_MODEL="your-model"
+# 可选：export ZHISUO_LLM_BASE_URL="https://api.openai.com/v1"
+python -m zhisuo ask "什么是 RAG？" --llm
+```
+
+密钥只从环境变量读取，绝不写入代码或数据库。
+
+## Web 界面
+
+`serve` 启动一个本地页面：提问、查看引用卡片与置信度、添加笔记、重新索引。服务默认只监听 `127.0.0.1`，并带有请求大小限制、CSP 与输出转义。JSON API：
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/ask?q=...&k=5` | 提问，返回回答、置信度与引用 |
+| `GET /api/search?q=...&k=5` | 只检索 |
+| `GET /api/stats` | 文档与片段统计 |
+| `POST /api/notes` | 添加笔记 `{"title": "...", "content": "..."}` |
+| `POST /api/reindex` | 重新索引启动时指定的目录 |
+
+## 项目结构
+
+```
+zhisuo/
+  tokenizer.py   中文单字+双字词组分词
+  chunking.py    标题感知分块与行号溯源
+  store.py       SQLite 增量索引
+  retrieval.py   BM25 + TF-IDF + RRF + MMR
+  answer.py      抽取式引用回答、拒答、可选 LLM 改写
+  evaluate.py    Recall@k / MRR 评估
+  web.py         本地 Web 界面与 JSON API
+  cli.py         命令行入口
+examples/        示例知识库与评估集
+tests/           单元与集成测试
+```
+
+## 运行测试
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+## 已知局限与下一步
+
+- 抽取式回答不会做跨文档推理；接入 LLM 后可改善，但引用校验仍可加强。
+- TF-IDF 是词面相似度，不是语义向量；同义改写（如“汽车”与“轿车”）召回有限。下一步可插拔本地 embedding 模型，与现有两路做三路融合。
+- 目前支持文本类文件；PDF/Office 文档需要额外的解析层。
+- 索引在内存中重建，适合个人规模（数万片段）；更大规模应换成持久化倒排索引。
+
+## License
+
+MIT
