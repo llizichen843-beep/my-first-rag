@@ -75,3 +75,13 @@ python rag_tfidf.py "你的问题"   # 用 TF-IDF 检索回答任意一个问题
 - `data/` 里的实验 PDF（DeepSeek 论文，约 1.3 MB）没有上传到这个仓库，想复现实验的话自己放一篇 PDF 进去即可。
 - 嵌入模型的二进制文件、虚拟环境和运行日志同样没有上传，靠 `requirements.txt` 就能重建环境。
 - 本仓库上传的 `run_rag.py` / `rag_tfidf.py` 只把我本地的绝对路径改成了相对路径，逻辑和实验时完全一致。
+
+## 本地检查与 CI
+
+一条命令跑完所有不需要 Ollama / 网络的验证（教程代码语法检查 + 知索测试 + 知索示例评估）：
+
+```bash
+python scripts/check.py
+```
+
+GitHub Actions 工作流文件在 `ci/ci.yml`，启用方法见 `ci/README.md`。
