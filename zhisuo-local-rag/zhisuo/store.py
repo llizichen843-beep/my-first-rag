@@ -19,15 +19,17 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 
-from .chunking import Chunk, chunk_document
+from .chunking import Chunk, chunk_document, chunk_pdf_document
+from .pdf import PdfError, extract_pdf
 
 SUPPORTED_EXTENSIONS = {
     ".md", ".markdown", ".txt", ".rst", ".csv", ".json", ".html", ".htm",
     ".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".go", ".rs", ".c", ".h",
-    ".cpp", ".hpp", ".sh", ".yaml", ".yml", ".toml", ".ini", ".log",
+    ".cpp", ".hpp", ".sh", ".yaml", ".yml", ".toml", ".ini", ".log", ".pdf",
 }
 SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".zhisuo"}
 MAX_FILE_BYTES = 2 * 1024 * 1024
+MAX_PDF_BYTES = 20 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -118,11 +120,17 @@ class KnowledgeStore:
                     text TEXT NOT NULL,
                     start_line INTEGER NOT NULL,
                     end_line INTEGER NOT NULL,
-                    ordinal INTEGER NOT NULL
+                    ordinal INTEGER NOT NULL,
+                    page INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_chunks_source ON chunks(source);
                 """
             )
+            columns = {row[1] for row in self._conn.execute("PRAGMA table_info(chunks)")}
+            if "page" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE chunks ADD COLUMN page INTEGER NOT NULL DEFAULT 0"
+                )
 
     def close(self) -> None:
         with self._lock:
@@ -144,11 +152,11 @@ class KnowledgeStore:
             self._conn.executemany(
                 """
                 INSERT OR REPLACE INTO chunks
-                    (id, source, title, heading, text, start_line, end_line, ordinal)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, source, title, heading, text, start_line, end_line, ordinal, page)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
-                    (c.id, c.source, c.title, c.heading, c.text, c.start_line, c.end_line, c.ordinal)
+                    (c.id, c.source, c.title, c.heading, c.text, c.start_line, c.end_line, c.ordinal, c.page)
                     for c in chunks
                 ],
             )
@@ -188,8 +196,9 @@ class KnowledgeStore:
                 )
                 seen.add(source)
                 try:
-                    if file_path.stat().st_size > MAX_FILE_BYTES:
-                        errors.append(f"{source}: skipped, larger than {MAX_FILE_BYTES} bytes")
+                    limit = MAX_PDF_BYTES if file_path.suffix.lower() == ".pdf" else MAX_FILE_BYTES
+                    if file_path.stat().st_size > limit:
+                        errors.append(f"{source}: skipped, larger than {limit} bytes")
                         continue
                     raw = file_path.read_bytes()
                 except OSError as exc:
@@ -199,13 +208,27 @@ class KnowledgeStore:
                 if existing.get(source) == digest:
                     skipped += 1
                     continue
-                text = extract_text(file_path, raw)
-                if not text.strip():
-                    skipped += 1
-                    continue
-                title, chunks = chunk_document(
-                    source, text, fallback_title=file_path.stem, max_chars=max_chars
-                )
+                if file_path.suffix.lower() == ".pdf":
+                    try:
+                        document = extract_pdf(raw)
+                    except PdfError as exc:
+                        errors.append(f"{source}: {exc}")
+                        continue
+                    title, chunks = chunk_pdf_document(
+                        source,
+                        document.pages,
+                        title=document.title,
+                        fallback_title=file_path.stem,
+                        max_chars=max_chars,
+                    )
+                else:
+                    text = extract_text(file_path, raw)
+                    if not text.strip():
+                        skipped += 1
+                        continue
+                    title, chunks = chunk_document(
+                        source, text, fallback_title=file_path.stem, max_chars=max_chars
+                    )
                 self._upsert_document(source, root_key, title, digest, len(raw), chunks)
                 indexed += 1
                 chunk_count += len(chunks)
@@ -247,7 +270,7 @@ class KnowledgeStore:
                 id=row["id"], source=row["source"], title=row["title"],
                 heading=row["heading"], text=row["text"],
                 start_line=row["start_line"], end_line=row["end_line"],
-                ordinal=row["ordinal"],
+                ordinal=row["ordinal"], page=row["page"],
             )
             for row in rows
         ]
