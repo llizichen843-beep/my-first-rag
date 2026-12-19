@@ -6,3 +6,6 @@ models/
 run-output.txt
 tfidf_results.json
 data/*.pdf
+# 知索真实语料验证：真实语料/问题/数据库/报告只放本地，绝不提交
+zhisuo-local-rag/eval/local/
+*.private.jsonl
