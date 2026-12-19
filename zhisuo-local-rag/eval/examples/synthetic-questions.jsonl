@@ -1,0 +1,6 @@
+# 合成示例问题集：只对应仓库自带 examples/knowledge 示例知识库。
+# 真实语料的问题集请放 eval/local/（已被 .gitignore 忽略），不要提交。
+{"id": "syn-001", "question": "什么是 RAG？它为什么能减少幻觉？", "expected_sources": ["rag.md"], "expected_keywords": ["检索增强生成", "幻觉"], "category": "合成示例", "difficulty": "easy"}
+{"id": "syn-002", "question": "BM25 和 TF-IDF 有什么区别？", "expected_sources": ["retrieval.md"], "expected_keywords": ["BM25", "TF-IDF"], "category": "合成示例", "difficulty": "medium"}
+{"id": "syn-003", "question": "怎样用间隔重复提高记忆？", "expected_sources": ["study.md"], "expected_keywords": ["间隔重复", "遗忘"], "category": "合成示例", "difficulty": "easy"}
+{"id": "syn-004", "question": "个人财务里为什么要留应急基金？", "expected_sources": ["finance.md"], "expected_keywords": ["应急基金"], "category": "合成示例", "difficulty": "easy", "notes": "合成示例，对应 examples/knowledge 示例知识库，不是真实个人资料。"}

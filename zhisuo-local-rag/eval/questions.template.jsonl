@@ -1,0 +1,4 @@
+# 模板：复制到 eval/local/questions.jsonl 后逐行改成你自己的问题。不要把真实问题提交进仓库。
+# 每行一个 JSON 对象；字段规范见 eval/README.md 与 eval/questions.schema.json。
+{"id": "cat-001", "question": "在这里写一个你会真实问的问题？", "expected_sources": ["资料文件名.md"], "expected_keywords": ["答案里应出现的关键词"], "category": "类别名", "difficulty": "easy", "tags": ["标签"], "notes": "可选：为什么问这题、期望答案要点。"}
+{"id": "cat-002", "question": "第二个问题？", "expected_sources": ["子目录/另一份资料.pdf"], "expected_keywords": ["关键词一", "关键词二"], "category": "类别名", "difficulty": "medium"}

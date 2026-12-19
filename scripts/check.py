@@ -5,6 +5,7 @@
    因为它们依赖本地 Ollama 与 LlamaIndex 环境）。
 2. 知索单元测试（zhisuo-local-rag/tests，零第三方依赖）。
 3. 知索示例评估（Recall@k / MRR / 关键词命中率）。
+4. eval 问题集脚手架校验（合成示例 + 模板 + 旧格式示例）。
 
 用法：python scripts/check.py
 全部通过退出码 0，任一失败退出码 1。
@@ -69,6 +70,21 @@ def check_zhisuo_eval() -> bool:
             and report["keyword_hit_rate"] >= 0.99)
 
 
+def check_eval_questions() -> bool:
+    """校验 eval 脚手架的合成示例、模板与旧格式示例问题集。
+
+    真实语料的问题集在 eval/local/（不进仓库），不在此校验范围内。
+    """
+    print("== eval 问题集校验 ==")
+    validator = ZHISUO / "eval" / "validate_questions.py"
+    ok = run([sys.executable, str(validator),
+              "eval/examples/synthetic-questions.jsonl",
+              "eval/questions.template.jsonl"], ZHISUO)
+    ok = run([sys.executable, str(validator), "--allow-missing-id",
+              "examples/eval.jsonl"], ZHISUO) and ok
+    return ok
+
+
 def main() -> int:
     results = {
         "教程语法": check_tutorial_syntax(),
@@ -77,6 +93,7 @@ def main() -> int:
             ZHISUO,
         ),
         "知索评估": check_zhisuo_eval(),
+        "eval问题集": check_eval_questions(),
     }
     print("\n== 检查汇总 ==")
     for name, ok in results.items():
