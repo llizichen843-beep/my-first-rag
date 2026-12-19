@@ -76,6 +76,21 @@ python rag_tfidf.py "你的问题"   # 用 TF-IDF 检索回答任意一个问题
 - 嵌入模型的二进制文件、虚拟环境和运行日志同样没有上传，靠 `requirements.txt` 就能重建环境。
 - 本仓库上传的 `run_rag.py` / `rag_tfidf.py` 只把我本地的绝对路径改成了相对路径，逻辑和实验时完全一致。
 
+## 知索 PDF 支持
+
+`zhisuo-local-rag/` 的知索引擎可直接索引文本型 PDF（零第三方依赖）：
+
+```bash
+cd zhisuo-local-rag
+python -m zhisuo index /path/to/docs   # 目录里的 .pdf 会一并索引
+python -m zhisuo ask "你的问题"        # 引用带页码，如 paper.pdf p.3:1-5
+```
+
+边界（明确报错，不编造文本）：扫描/图片型 PDF 没有文本层，会报告
+`no extractable text layer`（需要先 OCR）；加密 PDF 不支持；版面按内容流
+顺序近似，多栏阅读顺序可能与视觉顺序不同。中文 CID 字体经 `ToUnicode`
+映射提取；单个 PDF 上限 20 MB、2000 页。
+
 ## 本地检查与 CI
 
 一条命令跑完所有不需要 Ollama / 网络的验证（教程代码语法检查 + 知索测试 + 知索示例评估）：

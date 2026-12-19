@@ -27,6 +27,7 @@ class SearchResult:
             "text": self.chunk.text,
             "start_line": self.chunk.start_line,
             "end_line": self.chunk.end_line,
+            "page": self.chunk.page,
             "citation": self.chunk.citation(),
             "score": round(self.score, 6),
             "bm25": round(self.bm25, 4),

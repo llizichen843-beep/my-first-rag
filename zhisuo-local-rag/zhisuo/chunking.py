@@ -20,9 +20,13 @@ class Chunk:
     start_line: int
     end_line: int
     ordinal: int = 0
+    page: int = 0  # 1-based PDF page; 0 for non-PDF sources
 
     def citation(self) -> str:
-        location = f"{self.source}:{self.start_line}-{self.end_line}"
+        if self.page:
+            location = f"{self.source} p.{self.page}:{self.start_line}-{self.end_line}"
+        else:
+            location = f"{self.source}:{self.start_line}-{self.end_line}"
         return f"{location} · {self.heading}" if self.heading else location
 
 
@@ -153,3 +157,52 @@ def chunk_document(
             )
         )
     return title, chunks
+
+
+def chunk_pdf_document(
+    source: str,
+    pages: tuple[str, ...] | list[str],
+    *,
+    title: str = "",
+    fallback_title: str = "",
+    max_chars: int = 900,
+    overlap_chars: int = 120,
+) -> tuple[str, list[Chunk]]:
+    """Chunk extracted PDF page texts, keeping the 1-based page on each chunk.
+
+    Line numbers are within the page.  Empty pages (e.g. a scanned page in
+    an otherwise text-based PDF) produce no chunks but keep later page
+    numbers accurate.
+    """
+    doc_title = title or fallback_title or source
+    chunks: list[Chunk] = []
+    for page_number, page_text in enumerate(pages, start=1):
+        if not page_text.strip():
+            continue
+        _, page_chunks = chunk_document(
+            source,
+            page_text,
+            fallback_title=doc_title,
+            max_chars=max_chars,
+            overlap_chars=overlap_chars,
+        )
+        for chunk in page_chunks:
+            digest = hashlib.sha256(
+                f"{source}\0p{page_number}\0{chunk.start_line}\0{chunk.end_line}\0{chunk.text}".encode(
+                    "utf-8"
+                )
+            ).hexdigest()[:20]
+            chunks.append(
+                Chunk(
+                    id=digest,
+                    source=source,
+                    title=doc_title,
+                    heading=chunk.heading,
+                    text=chunk.text,
+                    start_line=chunk.start_line,
+                    end_line=chunk.end_line,
+                    ordinal=len(chunks),
+                    page=page_number,
+                )
+            )
+    return doc_title, chunks
