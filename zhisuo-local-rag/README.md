@@ -152,12 +152,15 @@ zhisuo/
   chunking.py    标题感知分块与行号溯源
   store.py       SQLite 增量索引
   retrieval.py   BM25 + TF-IDF (+ 可选嵌入) + RRF + MMR
+  pdf.py         零依赖文本型 PDF 提取（加密/扫描型 PDF 明确报错，不做 OCR）
   embedding.py   嵌入 provider 接口与离线哈希特征向量（非语义模型）
   answer.py      抽取式引用回答、拒答、可选 LLM 改写
   evaluate.py    Recall@k / MRR 评估
   web.py         本地 Web 界面与 JSON API
   cli.py         命令行入口
 examples/        示例知识库与评估集
+eval/            真实语料验证脚手架（真实数据只放 eval/local/，已被忽略）
+docs/            架构、路线图、拆分评估与 v1.0 发布检查单
 tests/           单元与集成测试
 ```
 
@@ -171,7 +174,7 @@ python -m unittest discover -s tests -v
 
 - 抽取式回答不会做跨文档推理；接入 LLM 后可改善，但引用校验仍可加强。
 - TF-IDF 与内置 hashing 都是词面相似度，不是语义向量；同义改写（如“汽车”与“轿车”）召回有限。嵌入 provider 注入与三路融合已就绪，但知索不内置语义模型权重，真实模型的收益尚待真实语料验证。
-- 目前支持文本类文件；PDF/Office 文档需要额外的解析层。
+- 支持文本类文件与文本型 PDF（零依赖提取，含中文 ToUnicode）；加密 PDF、扫描/图片型 PDF（无文本层）会明确报错、不做 OCR；Office 文档尚不支持。
 - 索引在内存中重建，适合个人规模（数万片段）；更大规模应换成持久化倒排索引。
 
 ## License
