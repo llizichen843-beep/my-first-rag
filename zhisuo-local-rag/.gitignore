@@ -7,4 +7,11 @@ build/
 *.egg-info/
 .zhisuo/
 *.db
+*.log
 .DS_Store
+
+# 真实语料验证隐私规则（自包含，勿只依赖上层仓库的 .gitignore）：
+# 真实语料、真实问题集、数据库与评估报告只放 eval/local/ 本地目录，
+# 绝不提交。即使把本目录整体搬到独立仓库，这组规则也随目录一起生效。
+eval/local/
+*.private.jsonl
