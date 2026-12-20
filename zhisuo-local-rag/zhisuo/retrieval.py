@@ -1,4 +1,11 @@
-"""Hybrid BM25 + TF-IDF retrieval with rank fusion and diversification."""
+"""Hybrid BM25 + TF-IDF retrieval with rank fusion and diversification.
+
+An optional embedding provider adds a third ranking signal, fused with the
+other two by the same Reciprocal Rank Fusion.  With no provider configured
+(the default) the search path is exactly the original two-signal one: same
+candidates, same scores, same ordering, and ``SearchResult.as_dict()``
+carries no embedding field.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +14,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 
 from .chunking import Chunk
+from .embedding import EmbeddingProvider, validate_embedding_vectors
 from .tokenizer import meaningful_tokens, tokenize
 
 
@@ -18,9 +26,12 @@ class SearchResult:
     tfidf: float
     matched_terms: tuple[str, ...]
     coverage: float
+    # Cosine similarity from the embedding signal; None when no embedding
+    # provider is configured, so unconfigured results are unchanged.
+    embedding: float | None = None
 
     def as_dict(self) -> dict:
-        return {
+        result = {
             "source": self.chunk.source,
             "title": self.chunk.title,
             "heading": self.chunk.heading,
@@ -35,6 +46,9 @@ class SearchResult:
             "matched_terms": list(self.matched_terms),
             "coverage": round(self.coverage, 3),
         }
+        if self.embedding is not None:
+            result["embedding"] = round(self.embedding, 4)
+        return result
 
 
 class HybridRetriever:
@@ -44,9 +58,47 @@ class HybridRetriever:
     overall topical similarity.  Reciprocal Rank Fusion combines the two
     rankings without needing their raw scores to share a scale, then Maximal
     Marginal Relevance keeps the final list from being five near-duplicates.
+
+    Passing ``embedding_provider`` adds a third, vector-cosine ranking to
+    the fusion (weight ``embedding_weight`` relative to 1.0 for each lexical
+    signal; only cosines above ``embedding_min_score`` count).  Unlike the
+    lexical signals, the embedding signal scores every chunk, so a chunk
+    with no shared query terms can still be retrieved — that is the point
+    of a semantic provider, and also why it costs O(chunks x dimensions)
+    per query at personal-knowledge-base scale.  Chunk vectors are computed
+    once when the retriever is built (in memory only, never persisted) and
+    recomputed whenever the engine refreshes its index.  With no provider,
+    behaviour is identical to the original two-signal retriever.
     """
 
-    def __init__(self, chunks: list[Chunk]):
+    def __init__(
+        self,
+        chunks: list[Chunk],
+        *,
+        embedding_provider: EmbeddingProvider | None = None,
+        embedding_weight: float = 1.0,
+        embedding_min_score: float = 0.0,
+    ):
+        if (
+            isinstance(embedding_weight, bool)
+            or not isinstance(embedding_weight, (int, float))
+            or not math.isfinite(embedding_weight)
+            or embedding_weight <= 0
+        ):
+            raise ValueError("embedding_weight must be a positive finite number")
+        if (
+            isinstance(embedding_min_score, bool)
+            or not isinstance(embedding_min_score, (int, float))
+            or not math.isfinite(embedding_min_score)
+            or not 0.0 <= embedding_min_score < 1.0
+        ):
+            raise ValueError("embedding_min_score must satisfy 0 <= score < 1")
+        self.embedding_provider = embedding_provider
+        self.embedding_weight = float(embedding_weight)
+        self.embedding_min_score = float(embedding_min_score)
+        self._embedding_vectors: list[tuple[float, ...]] = []
+        self._embedding_norms: list[float] = []
+        self._embedding_dimension: int | None = None
         self.chunks = chunks
         self._counts: list[Counter[str]] = []
         self._lengths: list[int] = []
@@ -77,6 +129,57 @@ class HybridRetriever:
         for index, counts in enumerate(self._counts):
             for term in counts:
                 self._postings[term].append(index)
+        if embedding_provider is not None and chunks:
+            texts = [
+                f"{chunk.title} {chunk.heading} {chunk.heading} {chunk.text}"
+                for chunk in chunks
+            ]
+            vectors = self._embed(texts, context="embedding provider (indexing)")
+            self._embedding_vectors = vectors
+            self._embedding_dimension = len(vectors[0])
+            self._embedding_norms = [
+                math.sqrt(sum(value * value for value in vector))
+                for vector in vectors
+            ]
+
+    @property
+    def has_embedding(self) -> bool:
+        return self.embedding_provider is not None
+
+    def _embed(
+        self, texts: list[str], *, context: str
+    ) -> list[tuple[float, ...]]:
+        assert self.embedding_provider is not None
+        try:
+            raw = self.embedding_provider.embed(texts)
+        except Exception as exc:
+            raise RuntimeError(f"{context} failed: {exc}") from exc
+        return validate_embedding_vectors(
+            raw,
+            expected_count=len(texts),
+            expected_dimension=self._embedding_dimension,
+            context=context,
+        )
+
+    def _embedding_scores(self, query: str) -> dict[int, float]:
+        if self.embedding_provider is None or not self._embedding_vectors:
+            return {}
+        query_vector = self._embed([query], context="embedding provider (query)")[0]
+        query_norm = math.sqrt(sum(value * value for value in query_vector))
+        if not query_norm:
+            return {}
+        scores: dict[int, float] = {}
+        for index, vector in enumerate(self._embedding_vectors):
+            norm = self._embedding_norms[index]
+            if not norm:
+                continue
+            cosine = (
+                sum(q * v for q, v in zip(query_vector, vector))
+                / (query_norm * norm)
+            )
+            if cosine > self.embedding_min_score:
+                scores[index] = cosine
+        return scores
 
     def _tf_weight(self, term: str, count: int) -> float:
         return (1.0 + math.log(count)) * self._tfidf_idf.get(term, 0.0)
@@ -85,13 +188,16 @@ class HybridRetriever:
         if top_k < 1:
             raise ValueError("top_k must be at least 1")
         query_tokens = tokenize(query)
-        if not query_tokens or not self.chunks:
+        if not self.chunks or not query.strip():
+            return []
+        if not query_tokens and self.embedding_provider is None:
             return []
         query_counts = Counter(query_tokens)
         candidates: set[int] = set()
         for term in query_counts:
             candidates.update(self._postings.get(term, ()))
-        if not candidates:
+        embedding_scores = self._embedding_scores(query)
+        if not candidates and not embedding_scores:
             return []
 
         query_vector = {
@@ -122,10 +228,16 @@ class HybridRetriever:
                 tfidf_scores[index] = cosine
 
         fused: dict[int, float] = defaultdict(float)
-        for scores in (bm25_scores, tfidf_scores):
+        signals: list[tuple[dict[int, float], float]] = [
+            (bm25_scores, 1.0),
+            (tfidf_scores, 1.0),
+        ]
+        if self.embedding_provider is not None:
+            signals.append((embedding_scores, self.embedding_weight))
+        for scores, weight in signals:
             ranked = sorted(scores, key=scores.get, reverse=True)
             for rank, index in enumerate(ranked, start=1):
-                fused[index] += 1.0 / (60 + rank)
+                fused[index] += weight / (60 + rank)
         if not fused:
             return []
 
@@ -162,6 +274,11 @@ class HybridRetriever:
                     tfidf=tfidf_scores.get(index, 0.0),
                     matched_terms=matched,
                     coverage=coverage,
+                    embedding=(
+                        embedding_scores.get(index, 0.0)
+                        if self.embedding_provider is not None
+                        else None
+                    ),
                 )
             )
         return results

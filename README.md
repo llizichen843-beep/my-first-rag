@@ -91,6 +91,15 @@ python -m zhisuo ask "你的问题"        # 引用带页码，如 paper.pdf p.3
 顺序近似，多栏阅读顺序可能与视觉顺序不同。中文 CID 字体经 `ToUnicode`
 映射提取；单个 PDF 上限 20 MB、2000 页。
 
+## 知索嵌入融合（可选，默认关闭）
+
+`zhisuo-local-rag/` 的检索现在支持可选的第三路嵌入信号，与 BM25 + TF-IDF
+一起做 RRF 融合：不配置时行为与原版完全一致；通过 Python API 注入带
+`embed(texts)` 方法的 provider 即可接自己的本地嵌入模型（知索不内置权重、
+不联网）。命令行 `--embedding hashing` 是离线字符 n-gram 哈希特征向量，
+**只是词面重叠、不是语义模型**，小样本实测无增益甚至略降（详见
+`zhisuo-local-rag/README.md` 的实测记录），默认关闭。
+
 ## 本地检查与 CI
 
 一条命令跑完所有不需要 Ollama / 网络的验证（教程代码语法检查 + 知索测试 + 知索示例评估）：

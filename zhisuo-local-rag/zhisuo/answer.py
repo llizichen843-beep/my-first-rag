@@ -54,6 +54,14 @@ def _confidence(results: list[SearchResult]) -> str:
         return "medium"
     if top.coverage >= 0.15:
         return "low"
+    # A chunk found only through the embedding signal has zero lexical
+    # coverage by construction.  A very high cosine is enough to answer
+    # cautiously ("low") instead of abstaining; the threshold is a
+    # heuristic, since cosine scales differ between providers, so it is
+    # deliberately conservative and never raises confidence above "low"
+    # on embedding evidence alone.
+    if top.embedding is not None and top.embedding >= 0.6:
+        return "low"
     return "insufficient"
 
 

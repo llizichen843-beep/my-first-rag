@@ -51,7 +51,7 @@ flowchart LR
 关键设计：
 
 - **中文分词无需词典**：汉字单字 + 双字词组，兼顾召回与短语匹配；英文按词切分。
-- **混合检索**：BM25 抓专有名词与编号，TF-IDF 抓主题相似度，RRF 融合两路排名，MMR 避免结果全是近重复片段。
+- **混合检索**：BM25 抓专有名词与编号，TF-IDF 抓主题相似度，RRF 融合两路排名，MMR 避免结果全是近重复片段。可选注入嵌入 provider 后，向量余弦作为第三路加入同一融合（默认关闭，见下文）。
 - **引用优先**：默认抽取式回答，每句话都来自原文并标注 `[编号]`，引用可追溯到文件与行号，因此不会凭空编造。
 - **会拒答**：按查询词覆盖率评估证据强度，太弱就明确说没有足够证据，并给出置信度等级。
 - **增量索引**：文件哈希比对，未变化跳过、已删除移除；整个知识库就是一个 SQLite 文件。
@@ -70,6 +70,54 @@ python -m zhisuo eval examples/eval.jsonl
 ```json
 {"question": "什么是 RAG？", "expected_sources": ["rag.md"], "expected_keywords": ["检索增强生成"]}
 ```
+
+## 可选：嵌入融合（第三路检索信号）
+
+默认检索是 BM25 + TF-IDF 两路，行为与此前版本完全一致。注入一个嵌入
+provider 后，向量余弦排名会作为第三路加入 RRF 融合；这一路对每个片段都
+打分，因此与查询没有共同词面的片段（如同义改写）也能被召回。片段向量只
+在内存中计算、每次索引刷新时重算，不落盘；查询成本为
+O(片段数 × 向量维度)，适合个人规模知识库。
+
+知索不内置任何模型权重、也不联网下载。真实语义向量需要你自己提供
+provider——任何带 `embed(texts) -> 向量序列` 方法的对象都可以：
+
+```python
+from zhisuo import ZhisuoEngine
+
+class MyProvider:  # 内部接你本地的嵌入模型
+    name = "my-local-embedding-model"
+    def embed(self, texts):
+        return [model.encode(text) for text in texts]
+
+engine = ZhisuoEngine("kb.db", embedding_provider=MyProvider(),
+                      embedding_weight=1.0,      # 相对每路词面信号的 RRF 权重
+                      embedding_min_score=0.0)   # 只计入高于此余弦的片段
+```
+
+provider 返回的向量会做严格校验（数量、维度一致性、有限数值），不合格
+直接报错，不会静默污染排序。纯嵌入命中的片段词面覆盖率为 0，置信度按
+保守规则处理：余弦 ≥ 0.6 时以 low 置信度回答，否则仍拒答（各模型余弦
+尺度不同，这个阈值只是启发式）。
+
+没有模型时也可以先试内置的离线哈希特征向量：
+
+```bash
+python -m zhisuo search "向量检索" --embedding hashing
+python -m zhisuo eval examples/eval.jsonl --embedding hashing
+```
+
+**它不是语义模型**：`HashingFeatureEmbedder` 是确定性的字符 n-gram 哈希
+特征（零依赖、离线、跨机器结果一致），只衡量字符重叠，对拼写变体、部分
+短语匹配有帮助，识别不了无共同字符的同义词（如“汽车”与“轿车”只共享
+“车”）。它的用途是把融合链路跑通、做对照评估，不要把它当语义检索用。
+
+小样本实测（如实记录，样本很小、无统计意义）：内置示例集 8 题，
+关闭与开启 hashing 均为 Recall@5 / MRR / 关键词命中 1.000；另用 8 道
+自拟改写题测同一示例语料，关闭时 Recall@5 / MRR 为 1.000 / 1.000，
+开启 hashing（权重 1.0）反而降为 0.875 / 0.875——字符重叠噪声在小语料
+上会挤掉正确片段。结论：hashing 默认关闭是对的；真实语义 provider 的
+收益需要在真实语料问题集上单独验证，不能从这里外推。
 
 ## 可选：接入大模型改写
 
@@ -103,7 +151,8 @@ zhisuo/
   tokenizer.py   中文单字+双字词组分词
   chunking.py    标题感知分块与行号溯源
   store.py       SQLite 增量索引
-  retrieval.py   BM25 + TF-IDF + RRF + MMR
+  retrieval.py   BM25 + TF-IDF (+ 可选嵌入) + RRF + MMR
+  embedding.py   嵌入 provider 接口与离线哈希特征向量（非语义模型）
   answer.py      抽取式引用回答、拒答、可选 LLM 改写
   evaluate.py    Recall@k / MRR 评估
   web.py         本地 Web 界面与 JSON API
@@ -121,7 +170,7 @@ python -m unittest discover -s tests -v
 ## 已知局限与下一步
 
 - 抽取式回答不会做跨文档推理；接入 LLM 后可改善，但引用校验仍可加强。
-- TF-IDF 是词面相似度，不是语义向量；同义改写（如“汽车”与“轿车”）召回有限。下一步可插拔本地 embedding 模型，与现有两路做三路融合。
+- TF-IDF 与内置 hashing 都是词面相似度，不是语义向量；同义改写（如“汽车”与“轿车”）召回有限。嵌入 provider 注入与三路融合已就绪，但知索不内置语义模型权重，真实模型的收益尚待真实语料验证。
 - 目前支持文本类文件；PDF/Office 文档需要额外的解析层。
 - 索引在内存中重建，适合个人规模（数万片段）；更大规模应换成持久化倒排索引。
 

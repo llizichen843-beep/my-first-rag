@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from .embedding import HashingFeatureEmbedder
 from .engine import ZhisuoEngine
 from .evaluate import evaluate, load_cases
 from .web import serve
@@ -16,6 +17,16 @@ DEFAULT_DB = ".zhisuo/zhisuo.db"
 
 def _add_db(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--db", default=DEFAULT_DB, help=f"SQLite database path (default: {DEFAULT_DB})")
+
+
+def _add_embedding(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--embedding",
+        choices=["none", "hashing"],
+        default="none",
+        help="第三路检索信号（默认 none，行为与原版一致）；hashing 为离线字符 "
+        "n-gram 哈希特征向量（词面重叠，非语义模型），与 BM25+TF-IDF 做 RRF 融合",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -35,12 +46,14 @@ def build_parser() -> argparse.ArgumentParser:
     ask.add_argument("--llm", action="store_true", help="用 ZHISUO_LLM_* 环境变量配置的模型改写证据")
     ask.add_argument("--json", action="store_true")
     _add_db(ask)
+    _add_embedding(ask)
 
     search = sub.add_parser("search", help="只检索，不生成回答")
     search.add_argument("query")
     search.add_argument("--top-k", type=int, default=5)
     search.add_argument("--json", action="store_true")
     _add_db(search)
+    _add_embedding(search)
 
     stats = sub.add_parser("stats", help="查看知识库统计")
     _add_db(stats)
@@ -50,16 +63,19 @@ def build_parser() -> argparse.ArgumentParser:
     evaluation.add_argument("--top-k", type=int, default=5)
     evaluation.add_argument("--json", action="store_true")
     _add_db(evaluation)
+    _add_embedding(evaluation)
 
     web = sub.add_parser("serve", help="启动本地 Web 界面")
     web.add_argument("--host", default="127.0.0.1")
     web.add_argument("--port", type=int, default=8765)
     web.add_argument("--root", help="启动前先索引该目录，并允许在界面中重新索引")
     _add_db(web)
+    _add_embedding(web)
 
     demo = sub.add_parser("demo", help="索引内置示例并回答一个问题")
     demo.add_argument("--question", default="什么是 RAG？它为什么能减少幻觉？")
     _add_db(demo)
+    _add_embedding(demo)
     return parser
 
 
@@ -74,7 +90,12 @@ def _print_answer(answer) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    engine = ZhisuoEngine(args.db)
+    provider = (
+        HashingFeatureEmbedder()
+        if getattr(args, "embedding", "none") == "hashing"
+        else None
+    )
+    engine = ZhisuoEngine(args.db, embedding_provider=provider)
     try:
         if args.command == "index":
             report = engine.index_path(args.path)
@@ -101,7 +122,12 @@ def main(argv: list[str] | None = None) -> int:
                 print("没有找到相关内容。")
             else:
                 for i, result in enumerate(results, 1):
-                    print(f"[{i}] {result.chunk.citation()}  (BM25={result.bm25:.2f}, TF-IDF={result.tfidf:.3f})")
+                    emb = (
+                        f", Emb={result.embedding:.3f}"
+                        if result.embedding is not None
+                        else ""
+                    )
+                    print(f"[{i}] {result.chunk.citation()}  (BM25={result.bm25:.2f}, TF-IDF={result.tfidf:.3f}{emb})")
                     print("    " + result.chunk.text.replace("\n", "\n    ")[:500])
         elif args.command == "stats":
             print(json.dumps(engine.stats(), ensure_ascii=False, indent=2))
