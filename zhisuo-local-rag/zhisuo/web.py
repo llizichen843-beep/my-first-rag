@@ -191,7 +191,17 @@ def make_handler(engine: ZhisuoEngine, root: str | Path | None = None):
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
-            length = int(self.headers.get("Content-Length") or 0)
+            # A malformed or negative Content-Length must get a JSON error,
+            # not crash the handler (empty reply + traceback) or make
+            # rfile.read(-1) block until the client goes away.
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self._send_json({"error": "invalid Content-Length header"}, 400)
+                return
+            if length < 0:
+                self._send_json({"error": "invalid Content-Length header"}, 400)
+                return
             if length > MAX_BODY_BYTES:
                 self._send_json({"error": "request body is too large"}, 413)
                 return
@@ -199,7 +209,13 @@ def make_handler(engine: ZhisuoEngine, root: str | Path | None = None):
             if parsed.path == "/api/notes":
                 try:
                     payload = json.loads(raw.decode("utf-8") or "{}")
-                    source = engine.add_note(str(payload.get("title", "")), str(payload.get("content", "")))
+                    if not isinstance(payload, dict):
+                        raise ValueError("request body must be a JSON object")
+                    title = payload.get("title", "")
+                    content = payload.get("content", "")
+                    if not isinstance(title, str) or not isinstance(content, str):
+                        raise ValueError("title and content must be strings")
+                    source = engine.add_note(title, content)
                 except (ValueError, UnicodeDecodeError) as exc:
                     self._send_json({"error": str(exc)}, 400)
                     return
