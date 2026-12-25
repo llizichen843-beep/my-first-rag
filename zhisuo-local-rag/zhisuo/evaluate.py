@@ -8,9 +8,21 @@ from pathlib import Path
 from .engine import ZhisuoEngine
 
 
+def _str_list(case: dict, field: str, path, line_number: int) -> None:
+    value = case.get(field, [])
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or not item.strip() for item in value
+    ):
+        raise ValueError(f"{path}:{line_number}: '{field}' must be a list of non-empty strings")
+
+
 def load_cases(path: str | Path) -> list[dict]:
     cases: list[dict] = []
-    for line_number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+    try:
+        text = Path(path).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{path}: cannot read as UTF-8: {exc}") from exc
+    for line_number, line in enumerate(text.splitlines(), 1):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
@@ -18,13 +30,19 @@ def load_cases(path: str | Path) -> list[dict]:
             case = json.loads(line)
         except json.JSONDecodeError as exc:
             raise ValueError(f"{path}:{line_number}: invalid JSON: {exc}") from exc
-        if not case.get("question"):
-            raise ValueError(f"{path}:{line_number}: missing 'question'")
+        if not isinstance(case, dict):
+            raise ValueError(f"{path}:{line_number}: each line must be a JSON object")
+        if not isinstance(case.get("question"), str) or not case["question"].strip():
+            raise ValueError(f"{path}:{line_number}: missing or empty 'question'")
+        _str_list(case, "expected_sources", path, line_number)
+        _str_list(case, "expected_keywords", path, line_number)
         cases.append(case)
     return cases
 
 
 def evaluate(engine: ZhisuoEngine, cases: list[dict], *, top_k: int = 5) -> dict:
+    if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k < 1:
+        raise ValueError(f"top_k must be a positive integer: {top_k!r}")
     if not cases:
         return {"cases": 0, "recall_at_k": 0.0, "mrr": 0.0, "keyword_hit_rate": 0.0, "details": []}
     hits = 0
