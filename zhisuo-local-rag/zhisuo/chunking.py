@@ -103,6 +103,26 @@ def _split_long(unit: _Unit, max_chars: int, overlap_chars: int) -> list[_Unit]:
     return [_Unit(unit.heading, piece, unit.start_line, unit.end_line) for piece in pieces]
 
 
+def _validate_chunk_params(max_chars: int, overlap_chars: int) -> None:
+    """Reject chunk sizes that cannot make progress or respect the cap.
+
+    ``overlap_chars >= max_chars`` makes the long-sentence splitter re-slice
+    the same text forever, and a negative overlap turns ``text[-overlap:]``
+    into almost the whole previous chunk.  Non-integer sizes (including
+    ``bool``) are rejected up front instead of failing later inside a slice.
+    """
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 100:
+        raise ValueError(f"max_chars must be an integer of at least 100: {max_chars!r}")
+    if (
+        isinstance(overlap_chars, bool)
+        or not isinstance(overlap_chars, int)
+        or not 0 <= overlap_chars < max_chars
+    ):
+        raise ValueError(
+            f"overlap_chars must satisfy 0 <= overlap_chars < max_chars: {overlap_chars!r}"
+        )
+
+
 def chunk_document(
     source: str,
     text: str,
@@ -111,8 +131,7 @@ def chunk_document(
     max_chars: int = 900,
     overlap_chars: int = 120,
 ) -> tuple[str, list[Chunk]]:
-    if max_chars < 100:
-        raise ValueError("max_chars must be at least 100")
+    _validate_chunk_params(max_chars, overlap_chars)
     title, raw_units = _units(text)
     title = title or fallback_title or source
     units: list[_Unit] = []
@@ -133,7 +152,11 @@ def chunk_document(
             packed.append(current)
             overlap = ""
             if overlap_chars and same_heading:
-                overlap = current.text[-overlap_chars:].strip()
+                # Cap the carried-over tail so overlap + separator + unit
+                # still respects max_chars instead of exceeding it.
+                room = max_chars - len(unit.text) - 2
+                if room > 0:
+                    overlap = current.text[-min(overlap_chars, room) :].strip()
             body = f"{overlap}\n\n{unit.text}" if overlap else unit.text
             current = _Unit(unit.heading, body, unit.start_line, unit.end_line)
     if current is not None:
@@ -174,6 +197,8 @@ def chunk_pdf_document(
     an otherwise text-based PDF) produce no chunks but keep later page
     numbers accurate.
     """
+    # Validate even when every page is empty and chunk_document never runs.
+    _validate_chunk_params(max_chars, overlap_chars)
     doc_title = title or fallback_title or source
     chunks: list[Chunk] = []
     for page_number, page_text in enumerate(pages, start=1):
