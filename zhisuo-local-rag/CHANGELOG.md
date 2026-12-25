@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+- `docs/ROADMAP.md` 按现状逐项修正（2026-12-25 核对 `main`
+  `9ba52b0`）：阶段 0–5 状态与 PR / 测试证据对齐，未完成项与
+  待所有者拍板项（拆仓、真实语料、发布渠道）如实保留；根 README
+  实验记录份数、知索 README 流程图的 PDF 格式同步小修。
+
 - 隐私忽略规则自包含：`eval/local/`、`*.private.jsonl`、`*.log` 补进
   知索自己的 `.gitignore`，独立搬运后仍保护本地真实语料/问题集/报告；
   新增 `tests/test_gitignore_privacy.py` 回归测试。
