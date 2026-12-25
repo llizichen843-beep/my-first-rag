@@ -70,6 +70,12 @@ def main(argv: list[str] | None = None) -> int:
         help="问题集含疑似个人敏感信息时仍继续（仅本地自用）",
     )
     args = parser.parse_args(argv)
+    if args.top_k < 1:
+        parser.error("--top-k 必须是正整数")
+    if args.min_cases < 1:
+        parser.error("--min-cases 必须是正整数")
+    if Path(args.db).resolve() == Path(args.report).resolve():
+        parser.error("--db 与 --report 不能指向同一文件")
 
     corpus = Path(args.corpus)
     questions = Path(args.questions)
@@ -114,7 +120,16 @@ def main(argv: list[str] | None = None) -> int:
         print(evaluation.stderr, file=sys.stderr)
         return evaluation.returncode
 
-    report = json.loads(evaluation.stdout)
+    try:
+        report = json.loads(evaluation.stdout)
+    except json.JSONDecodeError as exc:
+        print(f"评估输出不是有效 JSON: {exc}", file=sys.stderr)
+        print(evaluation.stdout, file=sys.stderr)
+        return 1
+    required = {"cases", "recall_at_k", "mrr"}
+    if not isinstance(report, dict) or not required.issubset(report):
+        print(f"评估报告缺少必要字段 {sorted(required)}: {report!r}", file=sys.stderr)
+        return 1
     report_path = Path(args.report)
     if not report_path.is_absolute():
         report_path = ZHISUO_ROOT / report_path

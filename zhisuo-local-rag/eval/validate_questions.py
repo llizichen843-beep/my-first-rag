@@ -92,7 +92,8 @@ def validate_case(case, *, allow_missing_id: bool = False) -> list[str]:
         errors.append("question 必须是非空字符串")
 
     errors += _check_str_list(case, "expected_sources", required=True)
-    for source in case.get("expected_sources") or []:
+    sources = case.get("expected_sources")
+    for source in sources if isinstance(sources, list) else []:
         if isinstance(source, str):
             path = Path(source)
             if path.is_absolute() or ".." in path.parts:
@@ -106,7 +107,9 @@ def validate_case(case, *, allow_missing_id: bool = False) -> list[str]:
         errors.append("category 必须是非空字符串")
     if "notes" in case and not isinstance(case["notes"], str):
         errors.append("notes 必须是字符串")
-    if "difficulty" in case and case["difficulty"] not in DIFFICULTIES:
+    if "difficulty" in case and (
+        not isinstance(case["difficulty"], str) or case["difficulty"] not in DIFFICULTIES
+    ):
         errors.append(f"difficulty 须为 {sorted(DIFFICULTIES)} 之一: {case['difficulty']!r}")
     return errors
 
@@ -126,13 +129,19 @@ def validate_file(
 ) -> list[str]:
     """校验整个 JSONL 文件，返回带行号的错误列表（空列表表示通过）。"""
     path = Path(path)
+    if not isinstance(min_cases, int) or isinstance(min_cases, bool) or min_cases < 1:
+        return [f"min_cases 必须是正整数: {min_cases!r}"]
     if not path.is_file():
         return [f"{path}: 文件不存在"]
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        return [f"{path}: 无法以 UTF-8 读取: {exc}"]
     errors: list[str] = []
     seen_ids: dict[str, int] = {}
     seen_questions: dict[str, int] = {}
     cases = 0
-    for line_number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for line_number, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -185,6 +194,8 @@ def main(argv: list[str] | None = None) -> int:
         help="本地自用时放行疑似个人敏感信息（不要用在将提交的文件上）",
     )
     args = parser.parse_args(argv)
+    if args.min_cases < 1:
+        parser.error("--min-cases 必须是正整数")
 
     all_errors: list[str] = []
     for file in args.files:

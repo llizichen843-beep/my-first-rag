@@ -132,3 +132,42 @@ class RunLocalEvalTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RuntimeValidationTests(unittest.TestCase):
+    def test_unhashable_difficulty_rejected_not_crash(self):
+        errors = validate.validate_case({**VALID, "difficulty": ["easy"]})
+        self.assertTrue(any("difficulty" in e for e in errors))
+
+    def test_string_expected_sources_not_iterated_per_char(self):
+        errors = validate.validate_case({**VALID, "expected_sources": "a.md"})
+        self.assertEqual(len(errors), 1)
+        self.assertIn("expected_sources", errors[0])
+
+    def test_non_utf8_file_reported_not_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "q.jsonl"
+            path.write_bytes(b"\xff\xfe\x00bad")
+            errors = validate.validate_file(path)
+            self.assertTrue(any("UTF-8" in e for e in errors))
+
+    def test_bom_file_accepted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "q.jsonl"
+            path.write_text(json.dumps(VALID, ensure_ascii=False) + "\n", encoding="utf-8-sig")
+            self.assertEqual(validate.validate_file(path), [])
+
+    def test_min_cases_must_be_positive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_jsonl(tmp, [VALID])
+            self.assertTrue(validate.validate_file(path, min_cases=0))
+            self.assertTrue(validate.validate_file(path, min_cases=-3))
+
+    def test_run_local_rejects_nonpositive_args(self):
+        for argv in (
+            ["--corpus", "x", "--questions", "y", "--top-k", "0"],
+            ["--corpus", "x", "--questions", "y", "--min-cases", "0"],
+            ["--corpus", "x", "--questions", "y", "--db", "same", "--report", "same"],
+        ):
+            with self.assertRaises(SystemExit):
+                run_local.main(argv)
