@@ -23,7 +23,7 @@
 | `run_rag.py` | 一键验证脚本：入库 + 问两个 DeepSeek 问题并计时 |
 | `rag_tfidf.py` | 我自己加的 TF-IDF 关键词检索版，可与向量检索切换对比 |
 | `evaluation.ipynb` / `eval-data/` | 上游示例自带的评估 notebook 和样例数据 |
-| `docs/` | 我的三份中文记录（走读 + 两次实验对照） |
+| `docs/` | 我的四份中文记录（走读 + 三次实验对照） |
 
 ## 怎么跑起来
 

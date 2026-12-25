@@ -36,7 +36,7 @@ python -m zhisuo stats
 
 ```mermaid
 flowchart LR
-    A[文档目录<br/>md/txt/html/csv/json/代码] --> B[增量索引<br/>哈希去重 · SQLite]
+    A[文档目录<br/>md/txt/html/csv/json/pdf/代码] --> B[增量索引<br/>哈希去重 · SQLite]
     B --> C[标题感知分块<br/>保留文件与行号]
     C --> D1[BM25<br/>精确词面匹配]
     C --> D2[TF-IDF 余弦<br/>主题相似度]
