@@ -2,7 +2,8 @@
 
 Only the standard library is used, so a knowledge base is a single portable
 ``.db`` file.  Re-indexing a directory hashes each file first: unchanged
-files are skipped, changed files are re-chunked, and files deleted from that
+files are skipped, changed files are re-chunked (a file cleared to empty
+overwrites its old chunks with none), and files deleted from that
 directory are removed from the index.
 """
 
@@ -223,9 +224,11 @@ class KnowledgeStore:
                     )
                 else:
                     text = extract_text(file_path, raw)
-                    if not text.strip():
-                        skipped += 1
-                        continue
+                    # Empty/whitespace-only text (including HTML that
+                    # extracts to nothing) still goes through the upsert
+                    # below: chunk_document yields no chunks, so clearing
+                    # a file removes its old chunks and records the new
+                    # hash instead of leaving stale content searchable.
                     title, chunks = chunk_document(
                         source, text, fallback_title=file_path.stem, max_chars=max_chars
                     )
