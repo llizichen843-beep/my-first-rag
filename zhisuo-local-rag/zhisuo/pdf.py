@@ -347,36 +347,80 @@ class _Font:
         )
 
 
+# A bfrange wider than the whole two-byte CID codespace is malformed;
+# expanding it entry by entry would let a tiny file exhaust memory/time.
+_MAX_CMAP_RANGE = 0x10000
+
+
 def _parse_tounicode(data: bytes) -> tuple[dict[bytes, str], tuple[int, ...]]:
+    """Parse a ToUnicode CMap, skipping malformed entries.
+
+    Odd-length hex, ranges whose end does not fit the code width,
+    destinations that overflow their byte width, and absurdly wide
+    ranges are skipped entry by entry instead of raising
+    ``ValueError``/``OverflowError`` (or expanding billions of codes):
+    one bad font table must not abort extraction of the whole file,
+    let alone indexing of every other file in the directory.  Valid
+    mappings in the same CMap still apply.
+    """
     mapping: dict[bytes, str] = {}
 
-    def dst_text(hex_digits: bytes) -> str:
-        raw = bytes.fromhex(hex_digits.decode("ascii"))
+    def cmap_bytes(hex_digits: bytes) -> bytes | None:
+        if len(hex_digits) % 2:
+            return None
+        return bytes.fromhex(hex_digits.decode("ascii"))
+
+    def dst_text(raw: bytes) -> str:
         if len(raw) % 2 == 0 and len(raw) >= 2:
             return raw.decode("utf-16-be", errors="replace")
         return raw.decode("cp1252", errors="replace")
 
     for block in re.findall(rb"beginbfchar(.*?)endbfchar", data, re.DOTALL):
         for src, dst in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", block):
-            mapping[bytes.fromhex(src.decode("ascii"))] = dst_text(dst)
+            src_bytes, dst_bytes = cmap_bytes(src), cmap_bytes(dst)
+            if src_bytes is not None and dst_bytes is not None:
+                mapping[src_bytes] = dst_text(dst_bytes)
     for block in re.findall(rb"beginbfrange(.*?)endbfrange", data, re.DOTALL):
         for lo, hi, dst in re.findall(
             rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", block
         ):
-            width = len(lo) // 2
-            start, stop = int(lo, 16), int(hi, 16)
-            base = bytes.fromhex(dst.decode("ascii"))
+            lo_bytes, hi_bytes, base = cmap_bytes(lo), cmap_bytes(hi), cmap_bytes(dst)
+            if lo_bytes is None or hi_bytes is None or base is None:
+                continue
+            if len(hi_bytes) != len(lo_bytes):
+                continue
+            width = len(lo_bytes)
+            start = int.from_bytes(lo_bytes, "big")
+            stop = int.from_bytes(hi_bytes, "big")
+            if stop < start or stop - start + 1 > _MAX_CMAP_RANGE:
+                continue
             base_int = int.from_bytes(base, "big")
+            value_width = max(len(base), 2)
             for offset, code in enumerate(range(start, stop + 1)):
-                value = (base_int + offset).to_bytes(max(len(base), 2), "big")
-                mapping[code.to_bytes(width, "big")] = dst_text(value.hex().encode())
+                value = base_int + offset
+                if value >= 1 << (8 * value_width):
+                    break  # further offsets only overflow more
+                mapping[code.to_bytes(width, "big")] = dst_text(
+                    value.to_bytes(value_width, "big")
+                )
         for lo, hi, array in re.findall(
             rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*\[(.*?)\]", block, re.DOTALL
         ):
-            width = len(lo) // 2
-            start = int(lo, 16)
-            for offset, dst in enumerate(re.findall(rb"<([0-9A-Fa-f]+)>", array)):
-                mapping[(start + offset).to_bytes(width, "big")] = dst_text(dst)
+            lo_bytes = cmap_bytes(lo)
+            if lo_bytes is None or cmap_bytes(hi) is None:
+                continue
+            width = len(lo_bytes)
+            start = int.from_bytes(lo_bytes, "big")
+            destinations = re.findall(rb"<([0-9A-Fa-f]+)>", array)
+            if len(destinations) > _MAX_CMAP_RANGE:
+                continue
+            for offset, dst in enumerate(destinations):
+                code = start + offset
+                if code >= 1 << (8 * width):
+                    break
+                dst_bytes = cmap_bytes(dst)
+                if dst_bytes is not None:
+                    mapping[code.to_bytes(width, "big")] = dst_text(dst_bytes)
     lengths = sorted({len(code) for code in mapping}, reverse=True)
     return mapping, tuple(lengths) or (1,)
 
@@ -393,7 +437,9 @@ def _load_font(objects: dict[int, _Object], ref: int) -> _Font:
             font.to_unicode, font.code_lengths = _parse_tounicode(
                 _decode_stream(objects[to_unicode_ref])
             )
-        except PdfError:
+        except (PdfError, ValueError, OverflowError):
+            # A malformed CMap degrades to the fallback decoding; it
+            # must never abort extraction/indexing of other files.
             pass
     encoding = _dict_value(obj.body, b"Encoding") or b""
     differences = _dict_value(encoding, b"Differences")
@@ -409,7 +455,14 @@ def _load_font(objects: dict[int, _Object], ref: int) -> _Font:
                     r"u([0-9A-Fa-f]{4,6})", name
                 )
                 if match:
-                    font.differences[code] = chr(int(match.group(1), 16))
+                    code_point = int(match.group(1), 16)
+                    # Skip code points chr() rejects (> U+10FFFF) and
+                    # lone surrogates, which would crash later when the
+                    # extracted text is encoded as UTF-8 for chunking.
+                    # The code still advances so later entries keep
+                    # their numbering.
+                    if code_point <= 0x10FFFF and not 0xD800 <= code_point <= 0xDFFF:
+                        font.differences[code] = chr(code_point)
                 code += 1
     return font
 

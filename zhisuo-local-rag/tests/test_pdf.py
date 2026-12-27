@@ -166,6 +166,70 @@ class ExtractPdfTests(unittest.TestCase):
         with self.assertRaisesRegex(PdfError, "encrypted"):
             extract_pdf(pdf)
 
+    def test_malformed_differences_glyph_names_do_not_crash(self):
+        # /uFFFFFF is beyond the Unicode range and /uD800 is a lone
+        # surrogate: neither may crash extraction (chr() ValueError, or a
+        # surrogate that later fails UTF-8 encoding when chunking).  The
+        # invalid entries are skipped, later codes keep their numbering,
+        # and unmapped codes fall back to the single-byte decoding.
+        objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> "
+            b"/Contents 5 0 R >>",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+            b"/Encoding << /Type /Encoding /Differences [65 /uFFFFFF /uD800 /u0042] >> >>",
+            stream(b"BT /F1 12 Tf (ABC) Tj ET"),
+        ]
+        document = extract_pdf(build_pdf(objects))
+        self.assertEqual(document.pages[0], "ABB")
+        document.pages[0].encode("utf-8")  # no lone surrogates
+
+    def test_malformed_tounicode_entries_do_not_crash(self):
+        # Odd-length hex, a bfrange whose end does not fit the code
+        # width, a bfrange whose destination overflows, and an array
+        # bfrange running past the code width must not raise
+        # ValueError/OverflowError out of extract_pdf: the malformed
+        # entries are skipped and the valid mappings still apply.
+        cmap = (
+            b"2 beginbfchar\n<0001> <0041>\n<2> <0042>\nendbfchar\n"
+            b"2 beginbfrange\n<FF> <FFFF> <0043>\n<0003> <0004> <FFFF>\nendbfrange\n"
+            b"1 beginbfrange\n<FF> <FF> [<0042> <0043>]\nendbfrange"
+        )
+        objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> "
+            b"/Contents 5 0 R >>",
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /SyntheticCJK "
+            b"/Encoding /Identity-H /ToUnicode 6 0 R >>",
+            stream(b"BT /F1 12 Tf <000100030004> Tj ET"),
+            stream(cmap),
+        ]
+        document = extract_pdf(build_pdf(objects))
+        self.assertEqual(document.pages[0], "A\uffff")
+
+    def test_oversized_tounicode_range_is_skipped_not_expanded(self):
+        # A bfrange spanning billions of codes must not be expanded
+        # entry by entry (memory/time blow-up from a tiny file); it is
+        # skipped while valid mappings in the same CMap still apply.
+        cmap = (
+            b"1 beginbfchar\n<0001> <0041>\nendbfchar\n"
+            b"1 beginbfrange\n<00000000> <FFFFFFFF> <0042>\nendbfrange"
+        )
+        objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> "
+            b"/Contents 5 0 R >>",
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /SyntheticCJK "
+            b"/Encoding /Identity-H /ToUnicode 6 0 R >>",
+            stream(b"BT /F1 12 Tf <0001> Tj ET"),
+            stream(cmap),
+        ]
+        document = extract_pdf(build_pdf(objects))
+        self.assertEqual(document.pages[0], "A")
+
 
 class StorePdfTests(unittest.TestCase):
     def test_index_pdf_with_page_citation_and_search(self):
@@ -191,6 +255,31 @@ class StorePdfTests(unittest.TestCase):
             again = store.index_path(root)
             self.assertEqual(again.indexed, 0)
             self.assertEqual(len(store.chunks()), len(chunks))
+            store.close()
+
+    def test_malformed_pdf_font_table_does_not_block_other_files(self):
+        # One PDF with a malformed font table must not abort indexing
+        # the whole directory: files after it still get indexed.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            objects = [
+                b"<< /Type /Catalog /Pages 2 0 R >>",
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> "
+                b"/Contents 5 0 R >>",
+                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+                b"/Encoding << /Type /Encoding /Differences [65 /uFFFFFF] >> >>",
+                stream(b"BT /F1 12 Tf (Alpha) Tj ET"),
+            ]
+            (root / "a-bad.pdf").write_bytes(build_pdf(objects))
+            (root / "z-good.md").write_text("# Good\n\n searchable content\n",
+                                             encoding="utf-8")
+            store = KnowledgeStore(root / "kb.db")
+            report = store.index_path(root)
+            self.assertEqual(report.errors, ())
+            self.assertEqual(report.indexed, 2)
+            sources = {c.source for c in store.chunks()}
+            self.assertEqual(sources, {"a-bad.pdf", "z-good.md"})
             store.close()
 
     def test_old_database_without_page_column_migrates(self):
