@@ -4,7 +4,10 @@ Only the standard library is used, so a knowledge base is a single portable
 ``.db`` file.  Re-indexing a directory hashes each file first: unchanged
 files are skipped, changed files are re-chunked (a file cleared to empty
 overwrites its old chunks with none), and files deleted from that
-directory are removed from the index.
+directory are removed from the index.  Documents are keyed by
+``(root, source)``, so indexing several directories into one knowledge
+base keeps same-named files from different roots side by side instead
+of letting them silently overwrite each other.
 """
 
 from __future__ import annotations
@@ -101,63 +104,137 @@ class KnowledgeStore:
         self._conn.row_factory = sqlite3.Row
         self._create_schema()
 
+    _DOCUMENTS_DDL = """
+        CREATE TABLE documents (
+            root TEXT NOT NULL,
+            source TEXT NOT NULL,
+            title TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            indexed_at REAL NOT NULL,
+            PRIMARY KEY (root, source)
+        )
+    """
+    _CHUNKS_DDL = """
+        CREATE TABLE chunks (
+            id TEXT PRIMARY KEY,
+            root TEXT NOT NULL,
+            source TEXT NOT NULL,
+            title TEXT NOT NULL,
+            heading TEXT NOT NULL,
+            text TEXT NOT NULL,
+            start_line INTEGER NOT NULL,
+            end_line INTEGER NOT NULL,
+            ordinal INTEGER NOT NULL,
+            page INTEGER NOT NULL DEFAULT 0
+        )
+    """
+
     def _create_schema(self) -> None:
         with self._lock, self._conn:
-            self._conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS documents (
-                    source TEXT PRIMARY KEY,
-                    root TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    size INTEGER NOT NULL,
-                    indexed_at REAL NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS chunks (
-                    id TEXT PRIMARY KEY,
-                    source TEXT NOT NULL REFERENCES documents(source) ON DELETE CASCADE,
-                    title TEXT NOT NULL,
-                    heading TEXT NOT NULL,
-                    text TEXT NOT NULL,
-                    start_line INTEGER NOT NULL,
-                    end_line INTEGER NOT NULL,
-                    ordinal INTEGER NOT NULL,
-                    page INTEGER NOT NULL DEFAULT 0
-                );
-                CREATE INDEX IF NOT EXISTS idx_chunks_source ON chunks(source);
-                """
-            )
-            columns = {row[1] for row in self._conn.execute("PRAGMA table_info(chunks)")}
-            if "page" not in columns:
-                self._conn.execute(
-                    "ALTER TABLE chunks ADD COLUMN page INTEGER NOT NULL DEFAULT 0"
+            tables = {
+                row[0]
+                for row in self._conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
                 )
+            }
+            if "documents" not in tables:
+                self._conn.execute(self._DOCUMENTS_DDL)
+                self._conn.execute(self._CHUNKS_DDL)
+            else:
+                doc_pk = [
+                    row[1]
+                    for row in sorted(
+                        self._conn.execute("PRAGMA table_info(documents)"),
+                        key=lambda row: row[5],
+                    )
+                    if row[5]
+                ]
+                chunk_columns = {
+                    row[1] for row in self._conn.execute("PRAGMA table_info(chunks)")
+                }
+                if doc_pk != ["root", "source"] or "root" not in chunk_columns:
+                    self._migrate_legacy_schema(chunk_columns)
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_chunks_root_source "
+                "ON chunks(root, source)"
+            )
+
+    def _migrate_legacy_schema(self, chunk_columns: set[str]) -> None:
+        """Rebuild pre-multi-root tables, preserving every document/chunk.
+
+        Legacy databases keyed documents by ``source`` alone, so a
+        same-named file from a second root overwrote the first.  Chunk
+        rows gain their root from the (then unique) document row; orphan
+        chunks with no document keep an empty root rather than being
+        dropped.  Very old databases may also lack the ``page`` column.
+        """
+        page_expr = "c.page" if "page" in chunk_columns else "0"
+        self._conn.execute(
+            self._DOCUMENTS_DDL.replace("CREATE TABLE documents",
+                                        "CREATE TABLE documents_new")
+        )
+        self._conn.execute(
+            "INSERT INTO documents_new(root, source, title, sha256, size, indexed_at) "
+            "SELECT root, source, title, sha256, size, indexed_at FROM documents"
+        )
+        self._conn.execute(
+            self._CHUNKS_DDL.replace("CREATE TABLE chunks",
+                                     "CREATE TABLE chunks_new")
+        )
+        self._conn.execute(
+            f"""
+            INSERT INTO chunks_new
+                (id, root, source, title, heading, text,
+                 start_line, end_line, ordinal, page)
+            SELECT c.id, COALESCE(d.root, ''), c.source, c.title, c.heading,
+                   c.text, c.start_line, c.end_line, c.ordinal, {page_expr}
+            FROM chunks AS c
+            LEFT JOIN documents AS d ON d.source = c.source
+            """
+        )
+        self._conn.execute("DROP TABLE chunks")
+        self._conn.execute("DROP TABLE documents")
+        self._conn.execute("ALTER TABLE documents_new RENAME TO documents")
+        self._conn.execute("ALTER TABLE chunks_new RENAME TO chunks")
 
     def close(self) -> None:
         with self._lock:
             self._conn.close()
 
+    @staticmethod
+    def _stored_chunk_id(root: str, chunk_id: str) -> str:
+        # Chunk ids are derived from (source, lines, text) only, so the
+        # same file content under two roots would collide on the chunks
+        # primary key; scope the stored id by root.
+        return hashlib.sha256(f"{root}\0{chunk_id}".encode("utf-8")).hexdigest()[:20]
+
     def _upsert_document(self, source: str, root: str, title: str, digest: str, size: int, chunks: list[Chunk]) -> None:
         with self._conn:
-            self._conn.execute("DELETE FROM chunks WHERE source = ?", (source,))
+            self._conn.execute(
+                "DELETE FROM chunks WHERE root = ? AND source = ?", (root, source)
+            )
             self._conn.execute(
                 """
-                INSERT INTO documents(source, root, title, sha256, size, indexed_at)
+                INSERT INTO documents(root, source, title, sha256, size, indexed_at)
                 VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(source) DO UPDATE SET
-                    root=excluded.root, title=excluded.title, sha256=excluded.sha256,
+                ON CONFLICT(root, source) DO UPDATE SET
+                    title=excluded.title, sha256=excluded.sha256,
                     size=excluded.size, indexed_at=excluded.indexed_at
                 """,
-                (source, root, title, digest, size, time.time()),
+                (root, source, title, digest, size, time.time()),
             )
             self._conn.executemany(
                 """
                 INSERT OR REPLACE INTO chunks
-                    (id, source, title, heading, text, start_line, end_line, ordinal, page)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, root, source, title, heading, text, start_line, end_line, ordinal, page)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
-                    (c.id, c.source, c.title, c.heading, c.text, c.start_line, c.end_line, c.ordinal, c.page)
+                    (
+                        self._stored_chunk_id(root, c.id), root, c.source, c.title,
+                        c.heading, c.text, c.start_line, c.end_line, c.ordinal, c.page,
+                    )
                     for c in chunks
                 ],
             )
@@ -240,8 +317,14 @@ class KnowledgeStore:
             if root_path.is_dir():
                 for source in sorted(set(existing) - seen):
                     with self._conn:
-                        self._conn.execute("DELETE FROM chunks WHERE source = ?", (source,))
-                        self._conn.execute("DELETE FROM documents WHERE source = ?", (source,))
+                        self._conn.execute(
+                            "DELETE FROM chunks WHERE root = ? AND source = ?",
+                            (root_key, source),
+                        )
+                        self._conn.execute(
+                            "DELETE FROM documents WHERE root = ? AND source = ?",
+                            (root_key, source),
+                        )
                     removed += 1
         return IndexReport(indexed, skipped, removed, chunk_count, tuple(errors))
 
@@ -266,7 +349,7 @@ class KnowledgeStore:
     def chunks(self) -> list[Chunk]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM chunks ORDER BY source, ordinal"
+                "SELECT * FROM chunks ORDER BY root, source, ordinal"
             ).fetchall()
         return [
             Chunk(
@@ -288,7 +371,8 @@ class KnowledgeStore:
             sources = [
                 dict(row)
                 for row in self._conn.execute(
-                    "SELECT source, title, size FROM documents ORDER BY source LIMIT 100"
+                    "SELECT root, source, title, size FROM documents "
+                    "ORDER BY source, root LIMIT 100"
                 )
             ]
         return {"documents": documents, "chunks": chunks, "characters": chars, "sources": sources}
