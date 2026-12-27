@@ -6,6 +6,16 @@
 
 ## [Unreleased]
 
+- 备份/导出与恢复（v1 补功能，ROADMAP 阶段 5）：`zhisuo backup
+  <目录>` 用 SQLite 在线备份 API 生成一致性副本 + `manifest.json`
+  （sha256、文档/片段计数、版本）；`zhisuo restore <目录>` 先校验
+  清单与校验和，目标已存在时拒绝覆盖（`--force` 才覆盖）。
+  新增 `tests/test_backup.py`（6 测试），全套 101 测试。
+- 公开语料验证（2026-12-27）：中文维基百科 24 条目 / 230 片段，
+  28 道有答案题 Recall@5 ≈ 0.929，无答案探针 2/2 正确拒答；
+  失败分类与边界见 `docs/PUBLIC_CORPUS_VALIDATION.md`。公开语料
+  不替代个人真实语料验证。
+
 - `docs/ROADMAP.md` 按现状逐项修正（2026-12-25 核对 `main`
   `9ba52b0`）：阶段 0–5 状态与 PR / 测试证据对齐，未完成项与
   待所有者拍板项（拆仓、真实语料、发布渠道）如实保留；根 README
