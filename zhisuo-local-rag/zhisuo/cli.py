@@ -1,4 +1,4 @@
-"""Command-line interface: ``zhisuo index|ask|search|eval|serve|demo``."""
+"""Command-line interface: ``zhisuo index|ask|search|eval|serve|demo|backup|restore``."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from .backup import create_backup, restore_backup
 from .embedding import HashingFeatureEmbedder
 from .engine import ZhisuoEngine
 from .evaluate import evaluate, load_cases
@@ -72,6 +73,15 @@ def build_parser() -> argparse.ArgumentParser:
     _add_db(web)
     _add_embedding(web)
 
+    backup = sub.add_parser("backup", help="备份知识库（一致性副本 + 校验清单）")
+    backup.add_argument("out_dir", help="备份目录（不存在则创建，已有清单则拒绝覆盖）")
+    _add_db(backup)
+
+    restore = sub.add_parser("restore", help="从备份恢复知识库（先校验清单与 sha256）")
+    restore.add_argument("backup_dir", help="备份目录")
+    restore.add_argument("--force", action="store_true", help="目标数据库已存在时仍覆盖")
+    _add_db(restore)
+
     demo = sub.add_parser("demo", help="索引内置示例并回答一个问题")
     demo.add_argument("--question", default="什么是 RAG？它为什么能减少幻觉？")
     _add_db(demo)
@@ -95,6 +105,19 @@ def main(argv: list[str] | None = None) -> int:
         if getattr(args, "embedding", "none") == "hashing"
         else None
     )
+    if args.command in ("backup", "restore"):
+        try:
+            if args.command == "backup":
+                manifest = create_backup(args.db, args.out_dir)
+                print(f"备份完成：{manifest['documents']} 个文档，{manifest['chunks']} 个片段，"
+                      f"sha256={manifest['sha256'][:16]}… -> {args.out_dir}")
+            else:
+                manifest = restore_backup(args.backup_dir, args.db, force=args.force)
+                print(f"恢复完成：{manifest['documents']} 个文档，{manifest['chunks']} 个片段 -> {args.db}")
+            return 0
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            return 2
     engine = ZhisuoEngine(args.db, embedding_provider=provider)
     try:
         if args.command == "index":
