@@ -240,6 +240,17 @@ class KnowledgeStore:
             )
 
     def index_path(self, path: str | Path, *, max_chars: int = 900) -> IndexReport:
+        # Validate up front: chunk_document only sees max_chars for files
+        # that are actually (re)chunked, so an empty directory or a run
+        # where every file is unchanged (hash-skipped) silently accepted
+        # values like 50, True, 2.5 or "900".  The overlap is fixed at
+        # chunk_document's 120-char default here, so max_chars must
+        # exceed it, matching what chunking would have enforced.
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars <= 120:
+            raise ValueError(
+                "max_chars must be an integer greater than the fixed "
+                f"120-char chunk overlap: {max_chars!r}"
+            )
         root_path = Path(path).expanduser().resolve()
         if not root_path.exists():
             raise FileNotFoundError(f"path does not exist: {root_path}")
