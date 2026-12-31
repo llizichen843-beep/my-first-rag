@@ -185,8 +185,12 @@ class HybridRetriever:
         return (1.0 + math.log(count)) * self._tfidf_idf.get(term, 0.0)
 
     def search(self, query: str, *, top_k: int = 5) -> list[SearchResult]:
-        if top_k < 1:
-            raise ValueError("top_k must be at least 1")
+        # Mirror evaluate(): bool silently acted as 1, a float such as
+        # 2.5 returned 3 results (len(selected) < 2.5) while 5.5 crashed
+        # slicing the pool, and nan/inf/str/None raised a bare TypeError
+        # from the comparison or the slice instead of a clear ValueError.
+        if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1:
+            raise ValueError(f"top_k must be a positive integer: {top_k!r}")
         query_tokens = tokenize(query)
         if not self.chunks or not query.strip():
             return []
