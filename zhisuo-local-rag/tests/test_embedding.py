@@ -275,6 +275,12 @@ class EmbeddingConfidenceTests(unittest.TestCase):
         answer = extractive_answer("automobile", [self._result(0.3)])
         self.assertEqual(answer.confidence, "insufficient")
 
+    def test_max_sentences_must_be_positive_int(self):
+        # 0/-1 used to return one sentence anyway; bool/float
+        # slipped through as 1/2.5.
+        for bad in (0, -1, True, 2.5, "3"):
+            with self.assertRaises(ValueError):
+                extractive_answer("automobile", [self._result(0.9)], max_sentences=bad)
 
 if __name__ == "__main__":
     unittest.main()

@@ -66,6 +66,11 @@ def _confidence(results: list[SearchResult]) -> str:
 
 
 def extractive_answer(question: str, results: list[SearchResult], *, max_sentences: int = 5) -> Answer:
+    # max_sentences=0/-1 used to return one sentence anyway (the
+    # length check runs after appending), and bool/float slipped
+    # through as 1/2.5; require a positive int.
+    if isinstance(max_sentences, bool) or not isinstance(max_sentences, int) or max_sentences < 1:
+        raise ValueError("max_sentences 必须是大于等于 1 的整数")
     confidence = _confidence(results)
     if confidence == "insufficient":
         return Answer(
