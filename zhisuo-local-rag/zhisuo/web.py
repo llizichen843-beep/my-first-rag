@@ -239,6 +239,8 @@ def serve(
     port: int = 8765,
     root: str | Path | None = None,
 ) -> None:
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
+        raise ValueError(f"port must be an integer between 0 and 65535: {port!r}")
     server = ThreadingHTTPServer((host, port), make_handler(engine, root))
     print(f"知索正在运行：http://{host}:{server.server_address[1]}  (Ctrl+C 停止)")
     try:
