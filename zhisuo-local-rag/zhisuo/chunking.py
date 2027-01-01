@@ -8,6 +8,9 @@ from dataclasses import dataclass
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _SENTENCE_RE = re.compile(r"(?<=[。！？!?；;])\s*")
+# A fenced code block opener/closer: 3+ backticks or tildes, indented by
+# at most three spaces (four would be an indented code block instead).
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
 @dataclass(frozen=True)
@@ -56,7 +59,35 @@ def _units(text: str) -> tuple[str, list[_Unit]]:
             units.append(_Unit(current_heading(), body, buf_start, max(buf_start, end_line)))
         buf = []
 
+    # Inside a fenced code block nothing is a heading and blank lines do
+    # not split the unit: a ``# comment`` in a Python/sh snippet used to
+    # replace the chunk heading (and could become the document title).
+    fence_char = ""
+    fence_len = 0
     for index, line in enumerate(lines, start=1):
+        fence = _FENCE_RE.match(line)
+        if fence_char:
+            if not buf:
+                buf_start = index
+            buf.append(line.rstrip())
+            if (
+                fence
+                and fence.group(1)[0] == fence_char
+                and len(fence.group(1)) >= fence_len
+                and not fence.group(2).strip()
+            ):
+                fence_char = ""
+                fence_len = 0
+            continue
+        if fence and not (fence.group(1)[0] == "`" and "`" in fence.group(2)):
+            # Backtick fences may not carry backticks in the info string;
+            # such a line is ordinary paragraph text, not an opener.
+            if not buf:
+                buf_start = index
+            buf.append(line.rstrip())
+            fence_char = fence.group(1)[0]
+            fence_len = len(fence.group(1))
+            continue
         heading = _HEADING_RE.match(line.strip())
         if heading:
             flush(index - 1)
