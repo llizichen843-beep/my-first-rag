@@ -164,8 +164,23 @@ def llm_answer(question: str, results: list[SearchResult]) -> Answer:
     try:
         with urllib.request.urlopen(request, timeout=45) as response:
             data = json.loads(response.read().decode("utf-8"))
-        text = data["choices"][0]["message"]["content"].strip()
-    except (urllib.error.URLError, TimeoutError, KeyError, IndexError, ValueError):
+        # OpenAI-compatible endpoints do not all fail politely: some return
+        # HTTP 200 with content=null (e.g. a refusal / tool-call-only reply),
+        # a list of content parts, or an error-shaped body.  Indexing blindly
+        # raised TypeError/AttributeError for those, breaking the documented
+        # "any failure falls back" contract, so validate the shape first.
+        content = data["choices"][0]["message"]["content"]
+        if not isinstance(content, str):
+            return fallback
+        text = content.strip()
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        KeyError,
+        IndexError,
+        TypeError,
+        ValueError,
+    ):
         return fallback
     if not text:
         return fallback
