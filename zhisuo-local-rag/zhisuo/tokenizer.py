@@ -13,13 +13,17 @@ from __future__ import annotations
 import re
 import unicodedata
 
-# Han (incl. extension A), hiragana, katakana (incl. the long-vowel mark)
-# and Hangul syllables share one run so mixed Japanese text such as
-# ``東京の天気`` also yields the cross-script bigrams ``京の`` / ``の天``.
+# Han (incl. extension A and the supplementary-plane extensions B-I),
+# hiragana, katakana (incl. the long-vowel mark), the iteration mark
+# ``々`` and Hangul syllables share one run so mixed Japanese text such
+# as ``東京の天気`` also yields the cross-script bigrams ``京の`` /
+# ``の天``.  Without ``々`` a word like ``人々`` tokenised to just
+# ``人`` and lost its bigram, and without the extension ranges a name
+# like ``𠮷野家`` silently dropped its first character.
 _TOKEN_RE = re.compile(
     r"[a-z0-9][a-z0-9_+\-.]*|"
-    r"[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
-    r"\uac00-\ud7a3]+"
+    r"[\u3005\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
+    r"\uf900-\ufaff\uac00-\ud7a3\U00020000-\U0002fa1f]+"
 )
 
 _EN_STOP = {
