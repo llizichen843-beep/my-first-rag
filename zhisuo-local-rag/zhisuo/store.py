@@ -13,7 +13,6 @@ of letting them silently overwrite each other.
 from __future__ import annotations
 
 import hashlib
-import html
 import os
 import re
 import sqlite3
@@ -89,7 +88,11 @@ def extract_text(path: Path, raw: bytes) -> str:
     if path.suffix.lower() in {".html", ".htm"}:
         parser = _TextExtractor()
         parser.feed(text)
-        text = html.unescape("\n".join(parser.parts))
+        # HTMLParser already decodes character references once
+        # (convert_charrefs defaults to True), so do not unescape again:
+        # a page about HTML writes &amp;lt; for the literal text "&lt;",
+        # and a second decode would corrupt it into "<".
+        text = "\n".join(parser.parts)
         text = re.sub(r"\n{3,}", "\n\n", text)
     return text
 
