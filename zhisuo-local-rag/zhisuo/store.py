@@ -54,24 +54,80 @@ class IndexReport:
 
 
 class _TextExtractor(HTMLParser):
+    """Extract readable text blocks from HTML.
+
+    Only block-level elements separate text.  Inline markup (``<b>``,
+    ``<em>``, ``<a>`` ...) must not: joining every data node with a
+    newline split ``know<b>ledge</b>`` into the tokens ``know`` /
+    ``ledge`` (a query for "knowledge" then missed the page) and broke
+    Chinese bigrams spanning the tag, e.g. ``检索<b>系统</b>`` lost
+    ``索系``.  Source-formatting whitespace inside a block collapses to
+    single spaces, while ``<pre>`` keeps its lines verbatim.
+    """
+
+    _IGNORED = {"script", "style", "noscript"}
+    _BLOCK = {
+        "address", "article", "aside", "blockquote", "dd", "div", "dl",
+        "dt", "fieldset", "figcaption", "figure", "footer", "form",
+        "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li",
+        "main", "nav", "ol", "p", "section", "summary", "table",
+        "td", "th", "tr", "ul",
+    }
+    # Placeholder for a <br> line break, restored after whitespace
+    # collapsing so source-formatting newlines still become spaces.
+    _BR = "\x00"
+
     def __init__(self) -> None:
         super().__init__()
-        self.parts: list[str] = []
+        self._blocks: list[str] = []
+        self._current: list[str] = []
+        self._current_is_pre = False
         self._ignored = 0
+        self._pre = 0
+
+    def _flush(self) -> None:
+        text = "".join(self._current)
+        self._current = []
+        if self._current_is_pre:
+            text = text.strip("\n")
+        else:
+            text = re.sub(r"\s+", " ", text).strip()
+            text = text.replace(f" {self._BR} ", "\n").replace(self._BR, "\n")
+        self._current_is_pre = False
+        if text.strip():
+            self._blocks.append(text)
 
     def handle_starttag(self, tag: str, attrs) -> None:
-        if tag in {"script", "style", "noscript"}:
+        if tag in self._IGNORED:
             self._ignored += 1
-        if tag in {"p", "div", "section", "article", "li", "br", "h1", "h2", "h3"}:
-            self.parts.append("\n")
+        elif tag == "pre":
+            self._flush()
+            self._pre += 1
+            self._current_is_pre = True
+        elif tag == "br":
+            if not self._ignored:
+                self._current.append("\n" if self._pre else self._BR)
+        elif tag in self._BLOCK:
+            self._flush()
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in {"script", "style", "noscript"} and self._ignored:
-            self._ignored -= 1
+        if tag in self._IGNORED:
+            if self._ignored:
+                self._ignored -= 1
+        elif tag == "pre":
+            self._flush()
+            if self._pre:
+                self._pre -= 1
+        elif tag in self._BLOCK:
+            self._flush()
 
     def handle_data(self, data: str) -> None:
-        if not self._ignored and data.strip():
-            self.parts.append(data.strip())
+        if not self._ignored:
+            self._current.append(data)
+
+    def blocks(self) -> list[str]:
+        self._flush()
+        return self._blocks
 
 
 def decode_bytes(raw: bytes) -> str:
@@ -88,12 +144,12 @@ def extract_text(path: Path, raw: bytes) -> str:
     if path.suffix.lower() in {".html", ".htm"}:
         parser = _TextExtractor()
         parser.feed(text)
+        parser.close()
         # HTMLParser already decodes character references once
         # (convert_charrefs defaults to True), so do not unescape again:
         # a page about HTML writes &amp;lt; for the literal text "&lt;",
         # and a second decode would corrupt it into "<".
-        text = "\n".join(parser.parts)
-        text = re.sub(r"\n{3,}", "\n\n", text)
+        text = "\n\n".join(parser.blocks())
     return text
 
 
