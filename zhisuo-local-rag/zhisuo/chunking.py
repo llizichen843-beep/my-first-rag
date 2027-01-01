@@ -164,8 +164,15 @@ def chunk_document(
 
     chunks: list[Chunk] = []
     for ordinal, unit in enumerate(packed):
+        # The ordinal is part of the id: pieces split from one long unit
+        # share its line provenance, so repeated identical text (a
+        # boilerplate sentence repeated in one paragraph) would otherwise
+        # produce identical ids and the store's INSERT OR REPLACE would
+        # silently drop all but one of those chunks.
         digest = hashlib.sha256(
-            f"{source}\0{unit.start_line}\0{unit.end_line}\0{unit.text}".encode("utf-8")
+            f"{source}\0{ordinal}\0{unit.start_line}\0{unit.end_line}\0{unit.text}".encode(
+                "utf-8"
+            )
         ).hexdigest()[:20]
         chunks.append(
             Chunk(
@@ -212,8 +219,11 @@ def chunk_pdf_document(
             overlap_chars=overlap_chars,
         )
         for chunk in page_chunks:
+            # Include the document-wide ordinal for the same reason as in
+            # chunk_document: identical repeated pieces on one page share
+            # page, lines and text, so only the ordinal tells them apart.
             digest = hashlib.sha256(
-                f"{source}\0p{page_number}\0{chunk.start_line}\0{chunk.end_line}\0{chunk.text}".encode(
+                f"{source}\0{len(chunks)}\0p{page_number}\0{chunk.start_line}\0{chunk.end_line}\0{chunk.text}".encode(
                     "utf-8"
                 )
             ).hexdigest()[:20]
